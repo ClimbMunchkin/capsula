@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"regexp"
 	"strings"
 )
 
@@ -30,6 +31,12 @@ type Choice struct {
 
 type ResponseBody struct {
 	Choices []Choice `json:"choices"`
+}
+
+// функция для удаления содержимого внутри <think>...</think>
+func removeThinkTags(text string) string {
+	re := regexp.MustCompile(`(?s)<think>.*?</think>`)
+	return re.ReplaceAllString(text, "")
 }
 
 func main() {
@@ -102,7 +109,7 @@ func main() {
 	}
 
 	// Получить только поле content из первого выбора
-	responseText := response.Choices[0].Message.Content
+	responseText := removeThinkTags(response.Choices[0].Message.Content)
 
 	// 2. Запишем в файл request.txt вопрос + разделитель + ответ
 	f, err := os.OpenFile("request.txt", os.O_APPEND|os.O_WRONLY, 0644)
