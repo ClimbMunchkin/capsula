@@ -9,6 +9,7 @@ import (
 	"os"
 	"regexp"
 	"strings"
+	"time"
 )
 
 const (
@@ -62,6 +63,23 @@ func main() {
 	fmt.Println("Ответ успешно записан в файл request.txt")
 }
 
+// спиннер: отображает крутящуюся пиктограмму в терминале
+func startSpinner(stopChan <-chan struct{}) {
+	chars := []rune{'|', '/', '-', '\\'}
+	i := 0
+	for {
+		select {
+		case <-stopChan:
+			fmt.Print("\r") // очистить спиннер
+			return
+		default:
+			fmt.Printf("\rОжидание ответа %c", chars[i%len(chars)])
+			time.Sleep(100 * time.Millisecond)
+			i++
+		}
+	}
+}
+
 func readQuestionFromFile(path string) (string, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -94,14 +112,23 @@ func getResponseFromAI(apiKey, question string) (string, error) {
 	req.Header.Set("Authorization", "Bearer "+apiKey)
 	req.Header.Set("Content-Type", "application/json")
 
+	// Запускаем спиннер
+	stopSpinner := make(chan struct{})
+	go startSpinner(stopSpinner)
+
 	resp, err := http.DefaultClient.Do(req)
+
+	// Останавливаем спиннер
+	close(stopSpinner)
+	fmt.Println() // перевод строки после спиннера
+
 	if err != nil {
 		return "", fmt.Errorf("ошибка отправки запроса: %w", err)
 	}
 	defer func(Body io.ReadCloser) {
 		err := Body.Close()
 		if err != nil {
-
+			// обработка ошибки закрытия
 		}
 	}(resp.Body)
 
