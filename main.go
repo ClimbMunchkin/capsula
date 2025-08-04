@@ -11,8 +11,11 @@ import (
 	"strings"
 )
 
-const endpoint = "https://api.together.xyz/v1/chat/completions"
-const model = "deepseek-ai/DeepSeek-R1-Distill-Llama-70B-free"
+const (
+	endpoint = "https://api.together.xyz/v1/chat/completions"
+	model    = "deepseek-ai/DeepSeek-R1-Distill-Llama-70B-free"
+	filePath = "request.txt"
+)
 
 type Message struct {
 	Role    string `json:"role"`
@@ -24,19 +27,12 @@ type RequestBody struct {
 	Messages []Message `json:"messages"`
 }
 
-// --- Добавляем структуры для разбора JSON ---
 type Choice struct {
 	Message Message `json:"message"`
 }
 
 type ResponseBody struct {
 	Choices []Choice `json:"choices"`
-}
-
-// функция для удаления содержимого внутри <think>...</think>
-func removeThinkTags(text string) string {
-	re := regexp.MustCompile(`(?s)<think>.*?</think>`)
-	return re.ReplaceAllString(text, "")
 }
 
 func main() {
@@ -46,19 +42,39 @@ func main() {
 		return
 	}
 
-	// 1. Считаем вопрос из файла
-	contentBytes, err := os.ReadFile("request.txt")
+	question, err := readQuestionFromFile(filePath)
 	if err != nil {
-		fmt.Println("Ошибка чтения файла request.txt:", err)
+		fmt.Println("Ошибка чтения вопроса:", err)
 		return
 	}
 
-	question := strings.TrimSpace(string(contentBytes))
+	responseText, err := getResponseFromAI(apiKey, question)
+	if err != nil {
+		fmt.Println("Ошибка при получении ответа от нейросети:", err)
+		return
+	}
+
+	if err := appendResponseToFile(filePath, responseText); err != nil {
+		fmt.Println("Ошибка записи в файл:", err)
+		return
+	}
+
+	fmt.Println("Ответ успешно записан в файл request.txt")
+}
+
+func readQuestionFromFile(path string) (string, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return "", err
+	}
+	question := strings.TrimSpace(string(data))
 	if question == "" {
-		fmt.Println("Файл request.txt пустой")
-		return
+		return "", fmt.Errorf("файл %s пустой", path)
 	}
+	return question, nil
+}
 
+func getResponseFromAI(apiKey, question string) (string, error) {
 	body := RequestBody{
 		Model: model,
 		Messages: []Message{
@@ -68,63 +84,62 @@ func main() {
 
 	jsonData, err := json.Marshal(body)
 	if err != nil {
-		fmt.Println("Ошибка сериализации JSON:", err)
-		return
+		return "", fmt.Errorf("ошибка сериализации JSON: %w", err)
 	}
 
 	req, err := http.NewRequest("POST", endpoint, bytes.NewBuffer(jsonData))
 	if err != nil {
-		fmt.Println("Ошибка создания запроса:", err)
-		return
+		return "", fmt.Errorf("ошибка создания запроса: %w", err)
 	}
-
 	req.Header.Set("Authorization", "Bearer "+apiKey)
 	req.Header.Set("Content-Type", "application/json")
 
-	client := &http.Client{}
-	resp, err := client.Do(req)
+	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
-		fmt.Println("Ошибка отправки запроса:", err)
-		return
+		return "", fmt.Errorf("ошибка отправки запроса: %w", err)
 	}
-	defer resp.Body.Close()
+	defer func(Body io.ReadCloser) {
+		err := Body.Close()
+		if err != nil {
+
+		}
+	}(resp.Body)
 
 	respBody, err := io.ReadAll(resp.Body)
 	if err != nil {
-		fmt.Println("Ошибка чтения ответа:", err)
-		return
+		return "", fmt.Errorf("ошибка чтения ответа: %w", err)
 	}
 
-	// Распарсить JSON-ответ в структуры
-	var response ResponseBody
-	err = json.Unmarshal(respBody, &response)
+	var parsed ResponseBody
+	if err := json.Unmarshal(respBody, &parsed); err != nil {
+		return "", fmt.Errorf("ошибка парсинга JSON: %w", err)
+	}
+	if len(parsed.Choices) == 0 {
+		return "", fmt.Errorf("в ответе отсутствуют choices")
+	}
+
+	cleaned := removeThinkTags(parsed.Choices[0].Message.Content)
+	return cleaned, nil
+}
+
+func appendResponseToFile(path, response string) error {
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0644)
 	if err != nil {
-		fmt.Println("Ошибка парсинга JSON ответа:", err)
-		return
+		return err
 	}
+	defer func(f *os.File) {
+		err := f.Close()
+		if err != nil {
 
-	if len(response.Choices) == 0 {
-		fmt.Println("В ответе отсутствуют choices")
-		return
-	}
-
-	// Получить только поле content из первого выбора
-	responseText := removeThinkTags(response.Choices[0].Message.Content)
-
-	// 2. Запишем в файл request.txt вопрос + разделитель + ответ
-	f, err := os.OpenFile("request.txt", os.O_APPEND|os.O_WRONLY, 0644)
-	if err != nil {
-		fmt.Println("Ошибка открытия файла для дозаписи:", err)
-		return
-	}
-	defer f.Close()
+		}
+	}(f)
 
 	separator := "\n\n--- Ответ нейросети ---\n\n"
+	_, err = f.WriteString(separator + response + "\n")
+	return err
+}
 
-	if _, err := f.WriteString(separator + responseText + "\n"); err != nil {
-		fmt.Println("Ошибка записи ответа в файл:", err)
-		return
-	}
-
-	fmt.Println("Ответ успешно записан в файл request.txt")
+func removeThinkTags(text string) string {
+	re := regexp.MustCompile(`(?s)<think>.*?</think>`)
+	return re.ReplaceAllString(text, "")
 }
