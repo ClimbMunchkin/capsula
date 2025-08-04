@@ -23,6 +23,15 @@ type RequestBody struct {
 	Messages []Message `json:"messages"`
 }
 
+// --- Добавляем структуры для разбора JSON ---
+type Choice struct {
+	Message Message `json:"message"`
+}
+
+type ResponseBody struct {
+	Choices []Choice `json:"choices"`
+}
+
 func main() {
 	apiKey := os.Getenv("TOGETHER_API_KEY")
 	if apiKey == "" {
@@ -79,7 +88,21 @@ func main() {
 		return
 	}
 
-	responseText := string(respBody)
+	// Распарсить JSON-ответ в структуры
+	var response ResponseBody
+	err = json.Unmarshal(respBody, &response)
+	if err != nil {
+		fmt.Println("Ошибка парсинга JSON ответа:", err)
+		return
+	}
+
+	if len(response.Choices) == 0 {
+		fmt.Println("В ответе отсутствуют choices")
+		return
+	}
+
+	// Получить только поле content из первого выбора
+	responseText := response.Choices[0].Message.Content
 
 	// 2. Запишем в файл request.txt вопрос + разделитель + ответ
 	f, err := os.OpenFile("request.txt", os.O_APPEND|os.O_WRONLY, 0644)
