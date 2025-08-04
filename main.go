@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"github.com/briandowns/spinner"
 	"io"
 	"net/http"
 	"os"
@@ -63,23 +64,6 @@ func main() {
 	fmt.Println("Ответ успешно записан в файл request.txt")
 }
 
-// спиннер: отображает крутящуюся пиктограмму в терминале
-func startSpinner(stopChan <-chan struct{}) {
-	chars := []rune{'|', '/', '-', '\\'}
-	i := 0
-	for {
-		select {
-		case <-stopChan:
-			fmt.Print("\r") // очистить спиннер
-			return
-		default:
-			fmt.Printf("\rОжидание ответа %c", chars[i%len(chars)])
-			time.Sleep(100 * time.Millisecond)
-			i++
-		}
-	}
-}
-
 func readQuestionFromFile(path string) (string, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -112,14 +96,14 @@ func getResponseFromAI(apiKey, question string) (string, error) {
 	req.Header.Set("Authorization", "Bearer "+apiKey)
 	req.Header.Set("Content-Type", "application/json")
 
-	// Запускаем спиннер
-	stopSpinner := make(chan struct{})
-	go startSpinner(stopSpinner)
+	// Новый модный спиннер
+	s := spinner.New(spinner.CharSets[14], 100*time.Millisecond) // используем стиль CharSet[14]
+	s.Suffix = " Ждём ответа от нейросети..."
+	s.Start()
 
 	resp, err := http.DefaultClient.Do(req)
 
-	// Останавливаем спиннер
-	close(stopSpinner)
+	s.Stop()      // останавливаем спиннер
 	fmt.Println() // перевод строки после спиннера
 
 	if err != nil {
