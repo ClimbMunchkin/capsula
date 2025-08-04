@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bufio"
 	"bytes"
 	"encoding/json"
 	"fmt"
@@ -31,23 +30,23 @@ func main() {
 		return
 	}
 
-	// Чтение вопроса от пользователя
-	fmt.Print("Введите ваш вопрос: ")
-	reader := bufio.NewReader(os.Stdin)
-	userInput, err := reader.ReadString('\n')
+	// 1. Считаем вопрос из файла
+	contentBytes, err := os.ReadFile("request.txt")
 	if err != nil {
-		fmt.Println("Ошибка чтения ввода:", err)
+		fmt.Println("Ошибка чтения файла request.txt:", err)
 		return
 	}
-	userInput = strings.TrimSpace(userInput)
+
+	question := strings.TrimSpace(string(contentBytes))
+	if question == "" {
+		fmt.Println("Файл request.txt пустой")
+		return
+	}
 
 	body := RequestBody{
 		Model: model,
 		Messages: []Message{
-			{
-				Role:    "user",
-				Content: userInput,
-			},
+			{Role: "user", Content: question},
 		},
 	}
 
@@ -80,5 +79,22 @@ func main() {
 		return
 	}
 
-	fmt.Println("Ответ нейросети:\n", string(respBody))
+	responseText := string(respBody)
+
+	// 2. Запишем в файл request.txt вопрос + разделитель + ответ
+	f, err := os.OpenFile("request.txt", os.O_APPEND|os.O_WRONLY, 0644)
+	if err != nil {
+		fmt.Println("Ошибка открытия файла для дозаписи:", err)
+		return
+	}
+	defer f.Close()
+
+	separator := "\n\n--- Ответ нейросети ---\n\n"
+
+	if _, err := f.WriteString(separator + responseText + "\n"); err != nil {
+		fmt.Println("Ошибка записи ответа в файл:", err)
+		return
+	}
+
+	fmt.Println("Ответ успешно записан в файл request.txt")
 }
