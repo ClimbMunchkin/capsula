@@ -5,7 +5,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"github.com/briandowns/spinner"
+	"github.com/fsnotify/fsnotify"
+	"gopkg.in/yaml.v3"
 	"io"
+	"log"
 	"net/http"
 	"os"
 	"regexp"
@@ -18,6 +21,12 @@ const (
 	model    = "deepseek-ai/DeepSeek-R1-Distill-Llama-70B-free"
 	filePath = "request.txt"
 )
+
+type Config struct {
+	WatchDir string `yaml:"watch_dir"`
+	Endpoint string `yaml:"endpoint"`
+	Model    string `yaml:"model"`
+}
 
 type Message struct {
 	Role    string `json:"role"`
@@ -43,14 +52,61 @@ func main() {
 		fmt.Println("Ошибка: переменная окружения TOGETHER_API_KEY не установлена.")
 		return
 	}
+	config, err := loadConfig("config.yaml")
+	if err != nil {
+		log.Fatal("Ошибка загрузки конфигурации:", err)
+	}
+	// Мониторинг
+	watcher, err := fsnotify.NewWatcher()
+	if err != nil {
+		log.Fatal("Ошибка создания watcher:", err)
+	}
+	defer watcher.Close()
 
+	err = watcher.Add(config.WatchDir)
+	if err != nil {
+		log.Fatal("Ошибка добавления директории:", err)
+	}
+
+	fmt.Println("🟢 Мониторинг начат:", config.WatchDir)
+
+	for {
+		select {
+		case event, ok := <-watcher.Events:
+			if !ok {
+				return
+			}
+			switch {
+			case event.Op&fsnotify.Create == fsnotify.Create:
+				fmt.Println("📁 Новый файл:", event.Name)
+			case event.Op&fsnotify.Write == fsnotify.Write:
+				fmt.Println("✏️ Файл изменён:", event.Name)
+				process(endpoint, model, apiKey, event.Name)
+			case event.Op&fsnotify.Remove == fsnotify.Remove:
+				fmt.Println("❌ Файл удалён:", event.Name)
+			case event.Op&fsnotify.Rename == fsnotify.Rename:
+				fmt.Println("📦 Файл переименован:", event.Name)
+			case event.Op&fsnotify.Chmod == fsnotify.Chmod:
+				fmt.Println("🔐 Изменены права:", event.Name)
+			}
+		case err, ok := <-watcher.Errors:
+			if !ok {
+				return
+			}
+			fmt.Println("⚠️ Ошибка:", err)
+		}
+	}
+	//Конец Мониторинга
+}
+
+func process(endpoint, model, apiKey, filePath string) {
 	question, err := readQuestionFromFile(filePath)
 	if err != nil {
 		fmt.Println("Ошибка чтения вопроса:", err)
 		return
 	}
 
-	responseText, err := getResponseFromAI(apiKey, question)
+	responseText, err := getResponseFromAI(endpoint, model, apiKey, question)
 	if err != nil {
 		fmt.Println("Ошибка при получении ответа от нейросети:", err)
 		return
@@ -62,6 +118,21 @@ func main() {
 	}
 
 	fmt.Println("Ответ успешно записан в файл request.txt")
+}
+
+func loadConfig(path string) (*Config, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+
+	var cfg Config
+	err = yaml.Unmarshal(data, &cfg)
+	if err != nil {
+		return nil, err
+	}
+
+	return &cfg, nil
 }
 
 func readQuestionFromFile(path string) (string, error) {
@@ -76,7 +147,7 @@ func readQuestionFromFile(path string) (string, error) {
 	return question, nil
 }
 
-func getResponseFromAI(apiKey, question string) (string, error) {
+func getResponseFromAI(endpoint, model, apiKey, question string) (string, error) {
 	body := RequestBody{
 		Model: model,
 		Messages: []Message{
