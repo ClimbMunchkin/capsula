@@ -24,13 +24,18 @@ func NewProcessor(config *Config, apiKey string) *Processor {
 func (p *Processor) Run() error {
 	watcher, err := fsnotify.NewWatcher()
 	if err != nil {
-		return fmt.Errorf("Ошибка создания watcher: %w", err)
+		return fmt.Errorf("ошибка создания watcher: %w", err)
 	}
-	defer watcher.Close()
+	defer func(watcher *fsnotify.Watcher) {
+		err := watcher.Close()
+		if err != nil {
+
+		}
+	}(watcher)
 
 	err = watcher.Add(p.Config.WatchDir)
 	if err != nil {
-		return fmt.Errorf("Ошибка добавления директории: %w", err)
+		return fmt.Errorf("ошибка добавления директории: %w", err)
 	}
 
 	fmt.Println("🟢 Мониторинг начат:", p.Config.WatchDir)
@@ -83,12 +88,9 @@ func (p *Processor) ProcessFile(filePath string) {
 	}
 
 	var result strings.Builder
-	lastIndex := 0
+	var lastIndex = 0
 	for _, m := range matches {
-		start := m[0]
-		end := m[1]
-		innerStart := m[2]
-		innerEnd := m[3]
+		start, end, innerStart, innerEnd := m[0], m[1], m[2], m[3]
 
 		query := content[innerStart:innerEnd]
 		fmt.Println("Запрос: ", query)
