@@ -42,68 +42,66 @@ type ResponseBody struct {
 	Choices []Choice `json:"choices"`
 }
 
-func main() {
-	apiKey := os.Getenv("TOGETHER_API_KEY")
-	if apiKey == "" {
-		fmt.Println("Ошибка: переменная окружения TOGETHER_API_KEY не установлена.")
-		return
+// Processor инкапсулирует конфигурацию и ключ API
+type Processor struct {
+	Config *Config
+	ApiKey string
+}
+
+func NewProcessor(config *Config, apiKey string) *Processor {
+	return &Processor{
+		Config: config,
+		ApiKey: apiKey,
 	}
-	config, err := loadConfig("config.yaml")
-	if err != nil {
-		log.Fatal("Ошибка загрузки конфигурации:", err)
-	}
-	// Мониторинг
+}
+
+func (p *Processor) Run() error {
 	watcher, err := fsnotify.NewWatcher()
 	if err != nil {
-		log.Fatal("Ошибка создания watcher:", err)
+		return fmt.Errorf("Ошибка создания watcher: %w", err)
 	}
+	defer watcher.Close()
 
-	defer func(watcher *fsnotify.Watcher) {
-		err := watcher.Close()
-		if err != nil {
-
-		}
-	}(watcher)
-
-	err = watcher.Add(config.WatchDir)
+	err = watcher.Add(p.Config.WatchDir)
 	if err != nil {
-		log.Fatal("Ошибка добавления директории:", err)
+		return fmt.Errorf("Ошибка добавления директории: %w", err)
 	}
 
-	fmt.Println("🟢 Мониторинг начат:", config.WatchDir)
+	fmt.Println("🟢 Мониторинг начат:", p.Config.WatchDir)
 
 	for {
 		select {
 		case event, ok := <-watcher.Events:
 			if !ok {
-				return
+				return nil
 			}
-			switch {
-			case event.Op&fsnotify.Create == fsnotify.Create:
-				fmt.Println("📁 Новый файл:", event.Name)
-			case event.Op&fsnotify.Write == fsnotify.Write:
-				fmt.Println("✏️ Файл изменён:", event.Name)
-				process(config.Instruction, config.Endpoint, config.Model, apiKey, event.Name, config.RemoveProcessed)
-
-			case event.Op&fsnotify.Remove == fsnotify.Remove:
-				fmt.Println("❌ Файл удалён:", event.Name)
-			case event.Op&fsnotify.Rename == fsnotify.Rename:
-				fmt.Println("📦 Файл переименован:", event.Name)
-			case event.Op&fsnotify.Chmod == fsnotify.Chmod:
-				fmt.Println("🔐 Изменены права:", event.Name)
-			}
+			p.handleEvent(event)
 		case err, ok := <-watcher.Errors:
 			if !ok {
-				return
+				return nil
 			}
 			fmt.Println("⚠️ Ошибка:", err)
 		}
 	}
-	//Конец Мониторинга
 }
 
-func process(instruction, endpoint, model, apiKey, filePath string, removeProcessed bool) {
-	// Прочитать содержимое файла
+func (p *Processor) handleEvent(event fsnotify.Event) {
+	switch {
+	case event.Op&fsnotify.Create == fsnotify.Create:
+		fmt.Println("📁 Новый файл:", event.Name)
+	case event.Op&fsnotify.Write == fsnotify.Write:
+		fmt.Println("✏️ Файл изменён:", event.Name)
+		p.ProcessFile(event.Name)
+	case event.Op&fsnotify.Remove == fsnotify.Remove:
+		fmt.Println("❌ Файл удалён:", event.Name)
+	case event.Op&fsnotify.Rename == fsnotify.Rename:
+		fmt.Println("📦 Файл переименован:", event.Name)
+	case event.Op&fsnotify.Chmod == fsnotify.Chmod:
+		fmt.Println("🔐 Изменены права:", event.Name)
+	}
+}
+
+func (p *Processor) ProcessFile(filePath string) {
 	data, err := os.ReadFile(filePath)
 	if err != nil {
 		fmt.Println("Ошибка чтения файла:", err)
@@ -111,13 +109,8 @@ func process(instruction, endpoint, model, apiKey, filePath string, removeProces
 	}
 	content := string(data)
 
-	// Регулярное выражение для поиска текста между :> и <:
 	re := regexp.MustCompile(`<:([\s\S]*?):>`)
-
-	// Найти все совпадения
 	matches := re.FindAllStringSubmatchIndex(content, -1)
-
-	// Если нет запросов — выходим
 	if len(matches) == 0 {
 		fmt.Println("Нет необработанных запросов.")
 		return
@@ -131,34 +124,28 @@ func process(instruction, endpoint, model, apiKey, filePath string, removeProces
 		innerStart := m[2]
 		innerEnd := m[3]
 
-		fmt.Println("Запрос: ", content[innerStart:innerEnd])
+		query := content[innerStart:innerEnd]
+		fmt.Println("Запрос: ", query)
 
-		// Скопировать текст до текущего запроса
 		result.WriteString(content[lastIndex:start])
 
-		// Извлечь сам запрос
-		query := content[innerStart:innerEnd]
-
-		// Получить ответ от нейросети
-		answer, err := getResponseFromAI(endpoint, model, apiKey, query+" "+instruction)
+		answer, err := p.GetResponseFromAI(query + " " + p.Config.Instruction)
 		if err != nil {
 			fmt.Println("Ошибка при получении ответа от нейросети:", err)
 			return
 		}
-		fmt.Println("-- Ответ от нейросетки --\n", answer)
+		fmt.Println("-- Ответ от нейросети --\n", answer)
 
-		// Записать обновлённый фрагмент: :! запрос !: + ответ
-		if !removeProcessed {
+		if !p.Config.RemoveProcessed {
 			result.WriteString("!:" + query + ":!\n")
 		}
 		result.WriteString(answer)
 
 		lastIndex = end
 	}
-	// Добавить оставшийся текст после последнего запроса
+
 	result.WriteString(content[lastIndex:])
 
-	// Записать обратно в файл
 	err = os.WriteFile(filePath, []byte(result.String()), 0644)
 	if err != nil {
 		fmt.Println("Ошибка записи в файл:", err)
@@ -166,6 +153,56 @@ func process(instruction, endpoint, model, apiKey, filePath string, removeProces
 	}
 
 	fmt.Println("Ответ успешно записан в файл", filePath)
+}
+
+func (p *Processor) GetResponseFromAI(question string) (string, error) {
+	body := RequestBody{
+		Model: p.Config.Model,
+		Messages: []Message{
+			{Role: "user", Content: question},
+		},
+	}
+
+	jsonData, err := json.Marshal(body)
+	if err != nil {
+		return "", fmt.Errorf("ошибка сериализации JSON: %w", err)
+	}
+
+	req, err := http.NewRequest("POST", p.Config.Endpoint, bytes.NewBuffer(jsonData))
+	if err != nil {
+		return "", fmt.Errorf("ошибка создания запроса: %w", err)
+	}
+	req.Header.Set("Authorization", "Bearer "+p.ApiKey)
+	req.Header.Set("Content-Type", "application/json")
+
+	s := spinner.New(spinner.CharSets[14], 100*time.Millisecond)
+	s.Suffix = " Ждём ответа от нейросети..."
+	s.Start()
+
+	resp, err := http.DefaultClient.Do(req)
+
+	s.Stop()
+	fmt.Println()
+
+	if err != nil {
+		return "", fmt.Errorf("ошибка отправки запроса: %w", err)
+	}
+	defer resp.Body.Close()
+
+	respBody, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return "", fmt.Errorf("ошибка чтения ответа: %w", err)
+	}
+
+	var parsed ResponseBody
+	if err := json.Unmarshal(respBody, &parsed); err != nil {
+		return "", fmt.Errorf("ошибка парсинга JSON: %w", err)
+	}
+	if len(parsed.Choices) == 0 {
+		return "", fmt.Errorf("в ответе отсутствуют choices")
+	}
+
+	return removeThinkTags(parsed.Choices[0].Message.Content), nil
 }
 
 func loadConfig(path string) (*Config, error) {
@@ -183,81 +220,24 @@ func loadConfig(path string) (*Config, error) {
 	return &cfg, nil
 }
 
-func getResponseFromAI(endpoint, model, apiKey, question string) (string, error) {
-	body := RequestBody{
-		Model: model,
-		Messages: []Message{
-			{Role: "user", Content: question},
-		},
-	}
-
-	jsonData, err := json.Marshal(body)
-	if err != nil {
-		return "", fmt.Errorf("ошибка сериализации JSON: %w", err)
-	}
-
-	req, err := http.NewRequest("POST", endpoint, bytes.NewBuffer(jsonData))
-	if err != nil {
-		return "", fmt.Errorf("ошибка создания запроса: %w", err)
-	}
-	req.Header.Set("Authorization", "Bearer "+apiKey)
-	req.Header.Set("Content-Type", "application/json")
-
-	// Новый модный спиннер
-	s := spinner.New(spinner.CharSets[14], 100*time.Millisecond) // используем стиль CharSet[14]
-	s.Suffix = " Ждём ответа от нейросети..."
-	s.Start()
-
-	resp, err := http.DefaultClient.Do(req)
-
-	s.Stop()      // останавливаем спиннер
-	fmt.Println() // перевод строки после спиннера
-
-	if err != nil {
-		return "", fmt.Errorf("ошибка отправки запроса: %w", err)
-	}
-	defer func(Body io.ReadCloser) {
-		err := Body.Close()
-		if err != nil {
-			// обработка ошибки закрытия
-		}
-	}(resp.Body)
-
-	respBody, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return "", fmt.Errorf("ошибка чтения ответа: %w", err)
-	}
-
-	var parsed ResponseBody
-	if err := json.Unmarshal(respBody, &parsed); err != nil {
-		return "", fmt.Errorf("ошибка парсинга JSON: %w", err)
-	}
-	if len(parsed.Choices) == 0 {
-		return "", fmt.Errorf("в ответе отсутствуют choices")
-	}
-
-	cleaned := removeThinkTags(parsed.Choices[0].Message.Content)
-	return cleaned, nil
-}
-
-func appendResponseToFile(path, response string) error {
-	f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0644)
-	if err != nil {
-		return err
-	}
-	defer func(f *os.File) {
-		err := f.Close()
-		if err != nil {
-
-		}
-	}(f)
-
-	separator := "\n\n--- Ответ нейросети ---\n\n"
-	_, err = f.WriteString(separator + response + "\n")
-	return err
-}
-
 func removeThinkTags(text string) string {
 	re := regexp.MustCompile(`(?s)<think>.*?</think>`)
 	return re.ReplaceAllString(text, "")
+}
+
+func main() {
+	apiKey := os.Getenv("TOGETHER_API_KEY")
+	if apiKey == "" {
+		fmt.Println("Ошибка: переменная окружения TOGETHER_API_KEY не установлена.")
+		return
+	}
+	config, err := loadConfig("config.yaml")
+	if err != nil {
+		log.Fatal("Ошибка загрузки конфигурации:", err)
+	}
+
+	processor := NewProcessor(config, apiKey)
+	if err := processor.Run(); err != nil {
+		log.Fatal(err)
+	}
 }
