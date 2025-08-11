@@ -1,0 +1,10 @@
+version: "3.8"
+
+services:
+  myapp:
+    image: climbmunchkin/capsula  # задаёт имя создаваемого образа
+    build: .
+    volumes:
+      - ./workspace:/app/workspace   # локальная папка монтируется в контейнер
+    environment:
+      TOGETHER_API_KEY: your_api_key_here

@@ -1,5 +1,5 @@
 watch_dir: "workspace/"
 endpoint: "https://api.together.xyz/v1/chat/completions"
 model: "deepseek-ai/DeepSeek-R1-Distill-Llama-70B-free"
-instruction: "Если спрашивается написать программу просто выводи только код без дополнительной разметки markdown типа ```"
+instruction: ""
 remove_processed: true
