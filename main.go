@@ -16,16 +16,12 @@ import (
 	"time"
 )
 
-const (
-	endpoint = "https://api.together.xyz/v1/chat/completions"
-	model    = "deepseek-ai/DeepSeek-R1-Distill-Llama-70B-free"
-	filePath = "request.txt"
-)
-
 type Config struct {
-	WatchDir string `yaml:"watch_dir"`
-	Endpoint string `yaml:"endpoint"`
-	Model    string `yaml:"model"`
+	WatchDir        string `yaml:"watch_dir"`
+	Endpoint        string `yaml:"endpoint"`
+	Model           string `yaml:"model"`
+	Instruction     string `yaml:"instruction"`
+	RemoveProcessed bool   `yaml:"remove_processed"`
 }
 
 type Message struct {
@@ -61,7 +57,13 @@ func main() {
 	if err != nil {
 		log.Fatal("Ошибка создания watcher:", err)
 	}
-	defer watcher.Close()
+
+	defer func(watcher *fsnotify.Watcher) {
+		err := watcher.Close()
+		if err != nil {
+
+		}
+	}(watcher)
 
 	err = watcher.Add(config.WatchDir)
 	if err != nil {
@@ -81,7 +83,8 @@ func main() {
 				fmt.Println("📁 Новый файл:", event.Name)
 			case event.Op&fsnotify.Write == fsnotify.Write:
 				fmt.Println("✏️ Файл изменён:", event.Name)
-				process(endpoint, model, apiKey, event.Name)
+				process(config.Instruction, config.Endpoint, config.Model, apiKey, event.Name, config.RemoveProcessed)
+
 			case event.Op&fsnotify.Remove == fsnotify.Remove:
 				fmt.Println("❌ Файл удалён:", event.Name)
 			case event.Op&fsnotify.Rename == fsnotify.Rename:
@@ -99,25 +102,70 @@ func main() {
 	//Конец Мониторинга
 }
 
-func process(endpoint, model, apiKey, filePath string) {
-	question, err := readQuestionFromFile(filePath)
+func process(instruction, endpoint, model, apiKey, filePath string, removeProcessed bool) {
+	// Прочитать содержимое файла
+	data, err := os.ReadFile(filePath)
 	if err != nil {
-		fmt.Println("Ошибка чтения вопроса:", err)
+		fmt.Println("Ошибка чтения файла:", err)
+		return
+	}
+	content := string(data)
+
+	// Регулярное выражение для поиска текста между :> и <:
+	re := regexp.MustCompile(`<:([\s\S]*?):>`)
+
+	// Найти все совпадения
+	matches := re.FindAllStringSubmatchIndex(content, -1)
+
+	// Если нет запросов — выходим
+	if len(matches) == 0 {
+		fmt.Println("Нет необработанных запросов.")
 		return
 	}
 
-	responseText, err := getResponseFromAI(endpoint, model, apiKey, question)
-	if err != nil {
-		fmt.Println("Ошибка при получении ответа от нейросети:", err)
-		return
-	}
+	var result strings.Builder
+	lastIndex := 0
+	for _, m := range matches {
+		start := m[0]
+		end := m[1]
+		innerStart := m[2]
+		innerEnd := m[3]
 
-	if err := appendResponseToFile(filePath, responseText); err != nil {
+		fmt.Println("Запрос: ", content[innerStart:innerEnd])
+
+		// Скопировать текст до текущего запроса
+		result.WriteString(content[lastIndex:start])
+
+		// Извлечь сам запрос
+		query := content[innerStart:innerEnd]
+
+		// Получить ответ от нейросети
+		answer, err := getResponseFromAI(endpoint, model, apiKey, query+" "+instruction)
+		if err != nil {
+			fmt.Println("Ошибка при получении ответа от нейросети:", err)
+			return
+		}
+		fmt.Println("-- Ответ от нейросетки --\n", answer)
+
+		// Записать обновлённый фрагмент: :! запрос !: + ответ
+		if !removeProcessed {
+			result.WriteString("!:" + query + ":!\n")
+		}
+		result.WriteString(answer)
+
+		lastIndex = end
+	}
+	// Добавить оставшийся текст после последнего запроса
+	result.WriteString(content[lastIndex:])
+
+	// Записать обратно в файл
+	err = os.WriteFile(filePath, []byte(result.String()), 0644)
+	if err != nil {
 		fmt.Println("Ошибка записи в файл:", err)
 		return
 	}
 
-	fmt.Println("Ответ успешно записан в файл request.txt")
+	fmt.Println("Ответ успешно записан в файл", filePath)
 }
 
 func loadConfig(path string) (*Config, error) {
@@ -133,18 +181,6 @@ func loadConfig(path string) (*Config, error) {
 	}
 
 	return &cfg, nil
-}
-
-func readQuestionFromFile(path string) (string, error) {
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return "", err
-	}
-	question := strings.TrimSpace(string(data))
-	if question == "" {
-		return "", fmt.Errorf("файл %s пустой", path)
-	}
-	return question, nil
 }
 
 func getResponseFromAI(endpoint, model, apiKey, question string) (string, error) {
